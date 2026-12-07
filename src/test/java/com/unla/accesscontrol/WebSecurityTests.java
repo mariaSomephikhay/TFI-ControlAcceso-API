@@ -65,7 +65,7 @@ class WebSecurityTests {
         mvc.perform(post("/users/login").session(anonymous).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"cardUid\":\"A01\",\"pinCard\":\"0012\"}"))
                 .andExpect(status().isOk());
-        verify(operators).login("A01", "0012", false);
+        verify(operators).login("A01", "0012");
         mvc.perform(get("/auth/session").session(anonymous)).andExpect(status().isUnauthorized());
         verifyNoInteractions(web);
     }

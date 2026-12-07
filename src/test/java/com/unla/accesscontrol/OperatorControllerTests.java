@@ -33,7 +33,7 @@ class OperatorControllerTests {
         mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"cardUid\":\"00AB12\",\"pinCard\":\"0123\"}"))
                 .andExpect(status().isOk());
-        verify(service).login("00AB12", "0123", false);
+        verify(service).login("00AB12", "0123");
     }
 
     @Test
@@ -57,7 +57,20 @@ class OperatorControllerTests {
         mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"id\":\"A02\",\"password\":1234}"))
                 .andExpect(status().isOk());
-        verify(service).login("A01", "0123", false);
-        verify(service).login("A02", "1234", true);
+        verify(service).login("A01", "0123");
+        verify(service).login("A02", "1234");
+    }
+
+    @Test
+    void bothFieldNamesRequireOneConsistentUidOfAtMost64Characters() throws Exception {
+        for (String fields : new String[] {
+                "\"id\":\"A02\",\"cardUid\":\"A01\"",
+                "\"id\":\"" + "X".repeat(65) + "\"",
+                "\"cardUid\":\"" + "X".repeat(65) + "\"" }) {
+            mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
+                    .content("{" + fields + ",\"pinCard\":\"0123\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+        verifyNoInteractions(service);
     }
 }

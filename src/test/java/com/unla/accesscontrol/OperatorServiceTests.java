@@ -13,7 +13,6 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import com.unla.accesscontrol.entities.AuthenticationEvent;
 import com.unla.accesscontrol.entities.User;
 import com.unla.accesscontrol.repository.AuthenticationEventRepository;
-import com.unla.accesscontrol.repository.LegacyOperatorIdRepository;
 import com.unla.accesscontrol.repository.OperatorRepository;
 import com.unla.accesscontrol.service.OperatorService;
 import com.unla.accesscontrol.service.impl.OperatorServiceImpl;
@@ -23,9 +22,8 @@ import com.unla.accesscontrol.exceptions.UserException.Type;
 class OperatorServiceTests {
     private final OperatorRepository users = mock(OperatorRepository.class);
     private final AuthenticationEventRepository events = mock(AuthenticationEventRepository.class);
-    private final LegacyOperatorIdRepository legacyIds = mock(LegacyOperatorIdRepository.class);
     private final PasswordEncoder encoder = mock(PasswordEncoder.class);
-    private final OperatorService service = new OperatorServiceImpl(users, events, legacyIds, encoder);
+    private final OperatorService service = new OperatorServiceImpl(users, events, encoder);
     private final User stored = new User();
 
     @BeforeEach
@@ -60,18 +58,18 @@ class OperatorServiceTests {
     }
 
     @Test
-    void rejectsUidReservedAsLegacyIdentifier() {
-        when(legacyIds.existsById("legacy")).thenReturn(true);
-        assertEquals(Type.USER_ALREADY_EXISTS, assertThrows(UserException.class,
-                () -> service.create("admin", "legacy", "web-secret", "0123")).getTipo());
-        verify(users, never()).saveAndFlush(any());
+    void neverLooksUpAnUnknownCardByUsernameOrUserId() {
+        assertEquals(Type.USER_NOT_FOUND, assertThrows(UserException.class,
+                () -> service.login("123", "0123")).getTipo());
+        verify(users).findByCardUidForUpdate("123");
+        verifyNoMoreInteractions(users);
+        verifyNoInteractions(events, encoder);
     }
 
     @Test
-    void logsSuccessfulLegacyLoginWithoutResettingFailedAttempts() throws Exception {
+    void logsSuccessfulCardLoginWithoutResettingFailedAttempts() throws Exception {
         stored.setFailedAttempts(1);
-        when(users.findByLegacyIdOrCardUidForUpdate("old-id")).thenReturn(Optional.of(stored));
-        service.login("old-id", "0123", true);
+        service.login("A01", "0123");
         assertEquals(1, stored.getFailedAttempts());
         verify(events).save(any(AuthenticationEvent.class));
     }
@@ -79,13 +77,13 @@ class OperatorServiceTests {
     @Test
     void threeWrongPinsBlockFurtherAttempts() {
         for (int attempt = 1; attempt <= 3; attempt++) {
-            var error = assertThrows(UserException.class, () -> service.login("A01", "wrong", false));
+            var error = assertThrows(UserException.class, () -> service.login("A01", "wrong"));
             assertEquals(Type.INVALID_PASSWORD, error.getTipo());
             assertEquals(attempt, stored.getFailedAttempts());
             assertEquals(attempt < 3, stored.isActive());
         }
         assertEquals(Type.BLOCK_USER, assertThrows(UserException.class,
-                () -> service.login("A01", "0123", false)).getTipo());
+                () -> service.login("A01", "0123")).getTipo());
         verifyNoInteractions(events);
     }
 
@@ -93,7 +91,7 @@ class OperatorServiceTests {
     void aMissingPinNeverFallsBackToTheWebPassword() {
         stored.setPinCard(null);
         stored.setPassword("0123");
-        assertThrows(UserException.class, () -> service.login("A01", "0123", false));
+        assertThrows(UserException.class, () -> service.login("A01", "0123"));
         assertEquals(0, stored.getFailedAttempts());
         verifyNoInteractions(events);
     }
@@ -108,7 +106,7 @@ class OperatorServiceTests {
     @Test
     void unknownUserIsRejected() {
         assertEquals(Type.USER_NOT_FOUND, assertThrows(UserException.class,
-                () -> service.login("missing", "0123", false)).getTipo());
+                () -> service.login("missing", "0123")).getTipo());
         verifyNoInteractions(events);
     }
 }

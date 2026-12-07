@@ -138,7 +138,9 @@ Usuario logeado correctamente
 
 Si el usuario no existe, el PIN falta o es incorrecto, o el usuario está bloqueado, el controlador responde con `401`.
 
-Los dispositivos anteriores pueden seguir enviando el PIN en `password` como texto o entero, con `cardUid` o el campo histórico `id`. El servidor solo valida el PIN del lector. Rechaza las solicitudes que mezclan `pinCard` y `password`. El formato actual requiere un PIN de 1 a 12 dígitos como texto para conservar los ceros iniciales.
+Cada operador tiene un único UID de tarjeta en `users.card_uid`. El lector debe enviar ese UID y un PIN de 1 a 12 dígitos como texto para conservar los ceros iniciales.
+
+Los dispositivos anteriores pueden enviar el mismo UID en `id` y el PIN en `password` como texto o entero. La búsqueda siempre usa `users.card_uid`. Se rechazan los UID contradictorios y las solicitudes que mezclan `pinCard` y `password`.
 
 ### Comportamiento del bloqueo
 

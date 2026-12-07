@@ -8,7 +8,6 @@ import org.springframework.transaction.annotation.Transactional;
 import com.unla.accesscontrol.entities.AuthenticationEvent;
 import com.unla.accesscontrol.entities.User;
 import com.unla.accesscontrol.repository.AuthenticationEventRepository;
-import com.unla.accesscontrol.repository.LegacyOperatorIdRepository;
 import com.unla.accesscontrol.repository.OperatorRepository;
 import com.unla.accesscontrol.exceptions.UserException;
 import com.unla.accesscontrol.exceptions.UserException.Type;
@@ -18,14 +17,12 @@ import com.unla.accesscontrol.service.OperatorService;
 public class OperatorServiceImpl implements OperatorService {
     private final OperatorRepository users;
     private final AuthenticationEventRepository events;
-    private final LegacyOperatorIdRepository legacyIds;
     private final PasswordEncoder encoder;
 
     public OperatorServiceImpl(OperatorRepository users, AuthenticationEventRepository events,
-            LegacyOperatorIdRepository legacyIds, PasswordEncoder encoder) {
+            PasswordEncoder encoder) {
         this.users = users;
         this.events = events;
-        this.legacyIds = legacyIds;
         this.encoder = encoder;
     }
 
@@ -35,7 +32,7 @@ public class OperatorServiceImpl implements OperatorService {
         if (password.equals(pinCard)) {
             throw UserException.of(Type.REUSED_SECRET);
         }
-        if (users.existsByUsernameOrCardUid(username, cardUid) || legacyIds.existsById(cardUid)) {
+        if (users.existsByUsernameOrCardUid(username, cardUid)) {
             throw UserException.of(Type.USER_ALREADY_EXISTS);
         }
 
@@ -55,10 +52,8 @@ public class OperatorServiceImpl implements OperatorService {
 
     @Override
     @Transactional(noRollbackFor = UserException.class)
-    public void login(String identifier, String pinCard, boolean legacyRequest) throws UserException {
-        var match = legacyRequest ? users.findByLegacyIdOrCardUidForUpdate(identifier)
-                : users.findByCardUidForUpdate(identifier);
-        User operator = match
+    public void login(String cardUid, String pinCard) throws UserException {
+        User operator = users.findByCardUidForUpdate(cardUid)
                 .orElseThrow(() -> UserException.of(Type.USER_NOT_FOUND));
 
         if (!operator.isActive()) {

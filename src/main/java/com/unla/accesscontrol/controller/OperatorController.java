@@ -42,16 +42,15 @@ public class OperatorController {
     @PostMapping("/login")
     public ResponseEntity<String> login(@RequestBody OperatorLogin request) {
         String uid = request.cardUid() == null ? request.id() : request.cardUid();
-        boolean legacyRequest = request.cardUid() == null;
         String pin = request.suppliedPin();
-        if (uid == null || uid.isBlank() || uid.length() > (legacyRequest ? 255 : 64)
+        if (uid == null || uid.isBlank() || uid.length() > 64
                 || (request.id() != null && !request.id().equals(uid))
                 || pin == null || !pin.matches("[0-9]{1,12}")) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Error al iniciar sesion, Credenciales inválidas.");
         }
 
         try {
-            operators.login(uid, pin, legacyRequest);
+            operators.login(uid, pin);
             return ResponseEntity.ok("Usuario logeado correctamente");
         } catch (UserException rejected) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Error al iniciar sesion, " + rejected.getMessage());

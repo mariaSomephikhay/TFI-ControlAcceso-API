@@ -10,18 +10,21 @@
    Completar `migration_operator_map (legacy_id, username, card_uid)` con el identificador previo,
    el nombre de usuario y el UID real de cada operador. Usar datos verificados por el equipo.
 4. Ejecutar `CALL migrate_legacy_operators('nombre_de_la_base_origen');`. La operación copia usuarios,
-   alias de login, eventos y patentes en una transacción. Rechaza correspondencias faltantes,
-   identificadores ambiguos y un destino con datos en esas tablas.
-5. Conciliar conteos y valores con el origen. Probar un login con `cardUid`, otro con `id`,
-   un operador bloqueado y los IDs de patentes existentes.
+   eventos y patentes en una transacción. Los identificadores anteriores se usan únicamente
+   para asociar los eventos con sus operadores durante la copia. La operación rechaza
+   correspondencias faltantes y un destino con datos en esas tablas.
+5. Conciliar los conteos, la relación de cada evento con su operador y los IDs de patentes
+   con el origen. Al completar la migración, configurar el PIN y probar el UID registrado
+   de un operador activo y el rechazo de un operador bloqueado.
 
 Para un corte real, mantener el origen sin escrituras desde que se toma la copia final.
 Arrancar contra el destino únicamente después de conciliar los registros. Conservar el origen
 y el respaldo. Para volver atrás antes de admitir escrituras, volver a la versión anterior
 conectada al origen. Si el destino ya recibió escrituras, reconciliarlas primero para evitar pérdida.
 
-`POST /users/new` recibe `username`, `cardUid` y `password`. La base genera el ID numérico.
-`POST /users/login` admite `cardUid` y el campo previo `id`, que resuelve un UID o un alias migrado.
+`POST /users/new` recibe `username`, `cardUid`, `password` y un `pinCard` opcional. La base genera el ID numérico.
+`POST /users/login` busca exclusivamente el UID registrado en `users.card_uid`.
+Los lectores anteriores pueden enviar ese mismo UID en el campo `id`.
 Para conservar ceros iniciales, el PIN se envía como cadena JSON. Los eventos de inicio de sesión
 se guardan en `authentication_events`, incluidos los registros copiados de `user_logs`.
 
