@@ -26,7 +26,7 @@ BEGIN
     START TRANSACTION;
 
     IF EXISTS (SELECT 1 FROM users) OR EXISTS (SELECT 1 FROM authentication_events)
-        OR EXISTS (SELECT 1 FROM legacy_operator_ids) OR EXISTS (SELECT 1 FROM license_plates) THEN
+        OR EXISTS (SELECT 1 FROM license_plates) THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Migration requires empty target operator, audit and plate tables';
     END IF;
 
@@ -63,13 +63,6 @@ BEGIN
     END IF;
 
     IF EXISTS (
-        SELECT 1 FROM migration_operator_map m JOIN migration_operator_map other
-            ON other.legacy_id = m.card_uid AND other.legacy_id <> m.legacy_id
-    ) THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A card UID collides with another operator legacy ID';
-    END IF;
-
-    IF EXISTS (
         SELECT 1 FROM source_logs l LEFT JOIN migration_operator_map m ON m.legacy_id = l.user_id
         WHERE l.user_id IS NOT NULL AND m.legacy_id IS NULL
     ) THEN
@@ -80,12 +73,11 @@ BEGIN
         SELECT m.username, m.card_uid, s.password, s.state, s.block_amount, s.created_at, s.updated_at
         FROM source_users s JOIN migration_operator_map m ON m.legacy_id = s.user_id;
 
-    INSERT INTO legacy_operator_ids (legacy_id, user_id)
-        SELECT m.legacy_id, u.id FROM migration_operator_map m JOIN users u ON u.username = m.username;
-
     INSERT INTO authentication_events (id, user_id, event, description, created_at, updated_at)
-        SELECT l.id, a.user_id, l.event, l.description, l.created_at, l.updated_at
-        FROM source_logs l LEFT JOIN legacy_operator_ids a ON a.legacy_id = l.user_id;
+        SELECT l.id, u.id, l.event, l.description, l.created_at, l.updated_at
+        FROM source_logs l
+        LEFT JOIN migration_operator_map m ON m.legacy_id = l.user_id
+        LEFT JOIN users u ON u.card_uid = m.card_uid;
 
     INSERT INTO license_plates (id, plate_number, created_at, updated_at)
         SELECT id, plate_number, created_at, updated_at FROM source_plates;

@@ -20,12 +20,33 @@ class OperatorControllerTests {
     @Test
     void duplicateOperatorReturnsConflict() throws Exception {
         doThrow(UserException.of(UserException.Type.USER_ALREADY_EXISTS))
-                .when(service).create("admin", "A01", "0123");
+                .when(service).create("admin", "A01", "0123", null);
 
         mvc.perform(post("/users/new").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"admin\",\"cardUid\":\"A01\",\"password\":\"0123\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(content().string("Error al crear el usuario, El usuario ya existe."));
+    }
+
+    @Test
+    void pinCardPreservesLeadingZeroes() throws Exception {
+        mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"cardUid\":\"00AB12\",\"pinCard\":\"0123\"}"))
+                .andExpect(status().isOk());
+        verify(service).login("00AB12", "0123");
+    }
+
+    @Test
+    void rejectsAmbiguousAndMalformedPinsWithoutCountingAnAttempt() throws Exception {
+        for (String fields : new String[] {
+                "\"pinCard\":\"0123\",\"password\":\"9876\"",
+                "\"pinCard\":123", "\"pinCard\":null", "\"pinCard\":\"\"",
+                "\"pinCard\":\"12ab\"", "\"pinCard\":\"1234567890123\"", "\"password\":true" }) {
+            mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"cardUid\":\"00AB12\"," + fields + "}"))
+                    .andExpect(status().isUnauthorized());
+        }
+        verifyNoInteractions(service);
     }
 
     @Test
@@ -36,7 +57,20 @@ class OperatorControllerTests {
         mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"id\":\"A02\",\"password\":1234}"))
                 .andExpect(status().isOk());
-        verify(service).login("A01", "0123", false);
-        verify(service).login("A02", "1234", true);
+        verify(service).login("A01", "0123");
+        verify(service).login("A02", "1234");
+    }
+
+    @Test
+    void bothFieldNamesRequireOneConsistentUidOfAtMost64Characters() throws Exception {
+        for (String fields : new String[] {
+                "\"id\":\"A02\",\"cardUid\":\"A01\"",
+                "\"id\":\"" + "X".repeat(65) + "\"",
+                "\"cardUid\":\"" + "X".repeat(65) + "\"" }) {
+            mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
+                    .content("{" + fields + ",\"pinCard\":\"0123\"}"))
+                    .andExpect(status().isUnauthorized());
+        }
+        verifyNoInteractions(service);
     }
 }
