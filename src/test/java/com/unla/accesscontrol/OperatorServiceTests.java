@@ -8,6 +8,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 import com.unla.accesscontrol.entities.AuthenticationEvent;
 import com.unla.accesscontrol.entities.User;
@@ -23,22 +24,29 @@ class OperatorServiceTests {
     private final OperatorRepository users = mock(OperatorRepository.class);
     private final AuthenticationEventRepository events = mock(AuthenticationEventRepository.class);
     private final LegacyOperatorIdRepository legacyIds = mock(LegacyOperatorIdRepository.class);
-    private final OperatorService service = new OperatorServiceImpl(users, events, legacyIds);
+    private final PasswordEncoder encoder = mock(PasswordEncoder.class);
+    private final OperatorService service = new OperatorServiceImpl(users, events, legacyIds, encoder);
     private final User stored = new User();
 
     @BeforeEach
     void setUp() {
-        stored.setPassword("0123");
+        stored.setPassword("web-hash");
+        stored.setPinCard("pin-hash");
+        when(encoder.matches("0123", "pin-hash")).thenReturn(true);
+        when(encoder.encode("web-secret")).thenReturn("web-hash");
+        when(encoder.encode("0123")).thenReturn("pin-hash");
         when(users.findByCardUidForUpdate("A01")).thenReturn(Optional.of(stored));
     }
 
     @Test
     void createsActiveOperatorWithNoFailedAttempts() throws Exception {
-        service.create("admin", "A01", "0123");
+        service.create("admin", "A01", "web-secret", "0123");
         ArgumentCaptor<User> user = ArgumentCaptor.forClass(User.class);
         verify(users).saveAndFlush(user.capture());
         assertEquals("admin", user.getValue().getUsername());
         assertEquals("A01", user.getValue().getCardUid());
+        assertEquals("web-hash", user.getValue().getPassword());
+        assertEquals("pin-hash", user.getValue().getPinCard());
         assertTrue(user.getValue().isActive());
         assertEquals(0, user.getValue().getFailedAttempts());
     }
@@ -47,7 +55,7 @@ class OperatorServiceTests {
     void rejectsDuplicateWithoutSaving() {
         when(users.existsByUsernameOrCardUid("admin", "A01")).thenReturn(true);
         assertEquals(Type.USER_ALREADY_EXISTS, assertThrows(UserException.class,
-                () -> service.create("admin", "A01", "0123")).getTipo());
+                () -> service.create("admin", "A01", "web-secret", "0123")).getTipo());
         verify(users, never()).saveAndFlush(any());
     }
 
@@ -55,7 +63,7 @@ class OperatorServiceTests {
     void rejectsUidReservedAsLegacyIdentifier() {
         when(legacyIds.existsById("legacy")).thenReturn(true);
         assertEquals(Type.USER_ALREADY_EXISTS, assertThrows(UserException.class,
-                () -> service.create("admin", "legacy", "0123")).getTipo());
+                () -> service.create("admin", "legacy", "web-secret", "0123")).getTipo());
         verify(users, never()).saveAndFlush(any());
     }
 
@@ -79,6 +87,22 @@ class OperatorServiceTests {
         assertEquals(Type.BLOCK_USER, assertThrows(UserException.class,
                 () -> service.login("A01", "0123", false)).getTipo());
         verifyNoInteractions(events);
+    }
+
+    @Test
+    void aMissingPinNeverFallsBackToTheWebPassword() {
+        stored.setPinCard(null);
+        stored.setPassword("0123");
+        assertThrows(UserException.class, () -> service.login("A01", "0123", false));
+        assertEquals(0, stored.getFailedAttempts());
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void rejectsReusedSecret() {
+        assertEquals(Type.REUSED_SECRET, assertThrows(UserException.class,
+                () -> service.create("admin", "A01", "0012", "0012")).getTipo());
+        verify(users, never()).saveAndFlush(any());
     }
 
     @Test

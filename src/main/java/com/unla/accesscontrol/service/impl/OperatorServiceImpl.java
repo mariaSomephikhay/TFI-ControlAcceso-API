@@ -1,6 +1,7 @@
 package com.unla.accesscontrol.service.impl;
 
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,17 +19,22 @@ public class OperatorServiceImpl implements OperatorService {
     private final OperatorRepository users;
     private final AuthenticationEventRepository events;
     private final LegacyOperatorIdRepository legacyIds;
+    private final PasswordEncoder encoder;
 
     public OperatorServiceImpl(OperatorRepository users, AuthenticationEventRepository events,
-            LegacyOperatorIdRepository legacyIds) {
+            LegacyOperatorIdRepository legacyIds, PasswordEncoder encoder) {
         this.users = users;
         this.events = events;
         this.legacyIds = legacyIds;
+        this.encoder = encoder;
     }
 
     @Override
     @Transactional(rollbackFor = UserException.class)
-    public void create(String username, String cardUid, String password) throws UserException {
+    public void create(String username, String cardUid, String password, String pinCard) throws UserException {
+        if (password.equals(pinCard)) {
+            throw UserException.of(Type.REUSED_SECRET);
+        }
         if (users.existsByUsernameOrCardUid(username, cardUid) || legacyIds.existsById(cardUid)) {
             throw UserException.of(Type.USER_ALREADY_EXISTS);
         }
@@ -36,7 +42,10 @@ public class OperatorServiceImpl implements OperatorService {
         User operator = new User();
         operator.setUsername(username);
         operator.setCardUid(cardUid);
-        operator.setPassword(password);
+        operator.setPassword(encoder.encode(password));
+        if (pinCard != null) {
+            operator.setPinCard(encoder.encode(pinCard));
+        }
         try {
             users.saveAndFlush(operator);
         } catch (DataIntegrityViolationException duplicate) {
@@ -46,7 +55,7 @@ public class OperatorServiceImpl implements OperatorService {
 
     @Override
     @Transactional(noRollbackFor = UserException.class)
-    public void login(String identifier, String password, boolean legacyRequest) throws UserException {
+    public void login(String identifier, String pinCard, boolean legacyRequest) throws UserException {
         var match = legacyRequest ? users.findByLegacyIdOrCardUidForUpdate(identifier)
                 : users.findByCardUidForUpdate(identifier);
         User operator = match
@@ -56,7 +65,10 @@ public class OperatorServiceImpl implements OperatorService {
             throw UserException.of(Type.BLOCK_USER);
         }
 
-        if (!operator.getPassword().equals(password)) {
+        if (operator.getPinCard() == null) {
+            throw UserException.of(Type.INVALID_PASSWORD);
+        }
+        if (!encoder.matches(pinCard, operator.getPinCard())) {
             int failedAttempts = operator.getFailedAttempts() + 1;
             operator.setFailedAttempts(failedAttempts);
             if (failedAttempts >= 3) {

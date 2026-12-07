@@ -20,12 +20,33 @@ class OperatorControllerTests {
     @Test
     void duplicateOperatorReturnsConflict() throws Exception {
         doThrow(UserException.of(UserException.Type.USER_ALREADY_EXISTS))
-                .when(service).create("admin", "A01", "0123");
+                .when(service).create("admin", "A01", "0123", null);
 
         mvc.perform(post("/users/new").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"username\":\"admin\",\"cardUid\":\"A01\",\"password\":\"0123\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(content().string("Error al crear el usuario, El usuario ya existe."));
+    }
+
+    @Test
+    void pinCardPreservesLeadingZeroes() throws Exception {
+        mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"cardUid\":\"00AB12\",\"pinCard\":\"0123\"}"))
+                .andExpect(status().isOk());
+        verify(service).login("00AB12", "0123", false);
+    }
+
+    @Test
+    void rejectsAmbiguousAndMalformedPinsWithoutCountingAnAttempt() throws Exception {
+        for (String fields : new String[] {
+                "\"pinCard\":\"0123\",\"password\":\"9876\"",
+                "\"pinCard\":123", "\"pinCard\":null", "\"pinCard\":\"\"",
+                "\"pinCard\":\"12ab\"", "\"pinCard\":\"1234567890123\"", "\"password\":true" }) {
+            mvc.perform(post("/users/login").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"cardUid\":\"00AB12\"," + fields + "}"))
+                    .andExpect(status().isUnauthorized());
+        }
+        verifyNoInteractions(service);
     }
 
     @Test
