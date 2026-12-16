@@ -27,6 +27,7 @@ import com.unla.accesscontrol.entities.Car;
 import com.unla.accesscontrol.exceptions.LicensePlateException;
 import com.unla.accesscontrol.exceptions.LicensePlateException.Type;
 import com.unla.accesscontrol.service.CarService;
+import com.unla.accesscontrol.service.PlateValidationService;
 
 class CarPlateControllerTests {
     private CarService service;
@@ -35,14 +36,15 @@ class CarPlateControllerTests {
     @BeforeEach
     void setUp() {
         service = org.mockito.Mockito.mock(CarService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new CarPlateController(service)).build();
+        mvc = MockMvcBuilders.standaloneSetup(new CarPlateController(service,
+                org.mockito.Mockito.mock(PlateValidationService.class))).build();
     }
 
     @Test
     void createReturnsNormalizedNumber() throws Exception {
         when(service.create("ab123cd", 1L, null)).thenReturn(car("AB123CD"));
 
-        mvc.perform(post("/patentes")
+        mvc.perform(post("/car-plates")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"numero\":\"ab123cd\",\"personId\":1}"))
                 .andExpect(status().isCreated())
@@ -56,13 +58,13 @@ class CarPlateControllerTests {
         when(service.create("ABC123", 1L, null))
                 .thenThrow(new LicensePlateException(Type.DUPLICATE, "Ya existe"));
 
-        mvc.perform(post("/patentes").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/car-plates").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"numero\":\"AB-123\",\"personId\":1}"))
                 .andExpect(status().isBadRequest());
-        mvc.perform(post("/patentes").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/car-plates").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"numero\":\"ABC123\",\"personId\":1}"))
                 .andExpect(status().isConflict());
-        mvc.perform(post("/patentes").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/car-plates").contentType(MediaType.APPLICATION_JSON)
                 .content("null"))
                 .andExpect(status().isBadRequest());
     }
@@ -73,7 +75,7 @@ class CarPlateControllerTests {
         MockMultipartFile file = new MockMultipartFile("archivo", "patentes.csv", "text/csv",
                 "ABC123\nAB123CD\n".getBytes(StandardCharsets.UTF_8));
 
-        mvc.perform(multipart("/patentes/importar").file(file).param("personId", "1"))
+        mvc.perform(multipart("/car-plates/import").file(file).param("personId", "1"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.cantidad").value(2));
     }
@@ -88,19 +90,19 @@ class CarPlateControllerTests {
         ReflectionTestUtils.setField(updated, "id", 7L);
         when(service.update(7L, "xy123")).thenReturn(updated);
 
-        mvc.perform(get("/patentes"))
+        mvc.perform(get("/car-plates"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].id").value(7))
                 .andExpect(jsonPath("$[0].numero").value("AB123CD"));
-        mvc.perform(get("/patentes/7"))
+        mvc.perform(get("/car-plates/7"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(7));
-        mvc.perform(put("/patentes/7").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(put("/car-plates/7").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"numero\":\"xy123\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(7))
                 .andExpect(jsonPath("$.numero").value("XY123"));
-        mvc.perform(delete("/patentes/7"))
+        mvc.perform(delete("/car-plates/7"))
                 .andExpect(status().isNoContent())
                 .andExpect(content().string(""));
     }
@@ -111,10 +113,26 @@ class CarPlateControllerTests {
         when(service.update(7L, "AB123CD"))
                 .thenThrow(new LicensePlateException(Type.DUPLICATE, "Ya existe"));
 
-        mvc.perform(get("/patentes/8")).andExpect(status().isNotFound());
-        mvc.perform(put("/patentes/7").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(get("/car-plates/8")).andExpect(status().isNotFound());
+        mvc.perform(put("/car-plates/7").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"numero\":\"AB123CD\"}"))
                 .andExpect(status().isConflict());
+    }
+
+    @Test
+    void spanishRoutesAreUnavailable() throws Exception {
+        MockMultipartFile file = new MockMultipartFile("archivo", "patentes.csv", "text/csv",
+                "ABC123\n".getBytes(StandardCharsets.UTF_8));
+
+        mvc.perform(get("/patentes")).andExpect(status().isNotFound());
+        mvc.perform(post("/patentes").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"numero\":\"ABC123\",\"personId\":1}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(multipart("/patentes/importar").file(file).param("personId", "1"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/patente/validar").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"id\":\"tx-1\",\"lector\":\"lector-1\"}"))
+                .andExpect(status().isNotFound());
     }
     private Car car(String number) {
         Car car = new Car();

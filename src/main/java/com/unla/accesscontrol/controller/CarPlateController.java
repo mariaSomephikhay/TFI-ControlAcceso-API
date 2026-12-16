@@ -29,15 +29,21 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
 import com.unla.accesscontrol.dtos.LicensePlateDTO;
 import com.unla.accesscontrol.dtos.LicensePlateImportDTO;
+import com.unla.accesscontrol.dtos.PlateValidationRequestDTO;
 import com.unla.accesscontrol.exceptions.LicensePlateException;
+import com.unla.accesscontrol.service.PlateValidationService;
+import com.unla.accesscontrol.service.PlateValidationService.CaptureException;
+import com.unla.accesscontrol.service.PlateValidationService.UnknownReaderException;
 
 @RestController
-@RequestMapping("/patentes")
+@RequestMapping("/car-plates")
 public class CarPlateController {
     private final CarService service;
+    private final PlateValidationService validationService;
 
-    public CarPlateController(CarService service) {
+    public CarPlateController(CarService service, PlateValidationService validationService) {
         this.service = service;
+        this.validationService = validationService;
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -73,7 +79,7 @@ public class CarPlateController {
         return ResponseEntity.noContent().build();
     }
 
-    @PostMapping(value = "/importar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PostMapping(value = "/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<LicensePlateImportDTO> importCsv(@RequestPart("archivo") MultipartFile file,
             @RequestParam("personId") Long personId) {
         try {
@@ -81,6 +87,21 @@ public class CarPlateController {
                     .body(new LicensePlateImportDTO(service.importCsv(file.getInputStream(), personId)));
         } catch (IOException error) {
             throw new LicensePlateException(LicensePlateException.Type.INVALID, "No se pudo leer el archivo CSV.", error);
+        }
+    }
+
+    @PostMapping(value = "/validate", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<String> validate(@Valid @RequestBody PlateValidationRequestDTO request) {
+        try {
+            boolean authorized = validationService.validate(request.lector());
+            return authorized
+                    ? ResponseEntity.ok("Patente autorizada")
+                    : ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("Patente no autorizada");
+        } catch (UnknownReaderException error) {
+            return ResponseEntity.badRequest().body("Lector desconocido");
+        } catch (CaptureException error) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body("No se pudo capturar o procesar la imagen");
         }
     }
 
