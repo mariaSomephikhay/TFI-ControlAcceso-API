@@ -6,7 +6,8 @@ API REST de gestión de usuarios y control de acceso, desarrollada con Spring Bo
 
 - Alta de usuarios con estado activo y contador de intentos fallidos en cero.
 - Inicio de sesión del administrador de acceso desde el embebido, mediante tarjeta y PIN.
-- Bloqueo del usuario al acumular tres contraseñas incorrectas.
+- Inicio de sesión web con usuario y contraseña. El PIN del lector se configura por separado.
+- Bloqueo del usuario al acumular tres PIN incorrectos en el lector.
 - Registro de los inicios de sesión exitosos en `authentication_events`.
 - Alta individual e importación CSV de patentes autorizadas.
 - Registro y consulta de titulares de autos.
@@ -71,7 +72,33 @@ La API utiliza por defecto `http://localhost:8080`. No incluye una interfaz web;
 
 ## Endpoints
 
-Los endpoints de operadores reciben JSON y devuelven un mensaje de texto.
+### Acceso web
+
+La aplicación requiere un operador activo en `users`. Las cuentas anteriores mantienen su contraseña web. Al primer ingreso válido, la API reemplaza la clave anterior por su hash PBKDF2. El campo nuevo `users.pin_card` empieza vacío. Cada operador configura su propio PIN desde la sesión web. Las credenciales nuevas se almacenan con hashes y sales independientes.
+
+| Método | Ruta | Función |
+| --- | --- | --- |
+| GET | `/auth/csrf` | Obtener token y cookie antes de una escritura |
+| POST | `/auth/login` | Formulario `username` y `password`, devuelve 204 o 401 |
+| GET | `/auth/session` | Devuelve `username` y `pinConfigured` o 401 |
+| POST | `/auth/pin` | JSON con `password` actual y `pinCard` de 1 a 12 dígitos, devuelve 204 |
+| POST | `/auth/logout` | Invalida sesión y cookie, devuelve 204 |
+
+Todas las operaciones administrativas exigen sesión. Para las escrituras web, incluido el login, conservar la cookie y enviar el token en `X-CSRF-TOKEN`. El token cambia al iniciar y cerrar sesión. En PowerShell se puede preparar la sesión así
+
+```powershell
+$base = 'http://localhost:8080'
+$credentials = Get-Credential -Message 'Cuenta web de Acceso'
+$csrf = Invoke-RestMethod "$base/auth/csrf" -SessionVariable session
+Invoke-RestMethod "$base/auth/login" -Method Post -WebSession $session -Headers @{'X-CSRF-TOKEN'=$csrf.token} -Body @{username=$credentials.UserName; password=$credentials.GetNetworkCredential().Password}
+$csrf = Invoke-RestMethod "$base/auth/csrf" -WebSession $session
+$headers = @{'X-CSRF-TOKEN'=$csrf.token}
+Invoke-RestMethod "$base/auth/session" -WebSession $session
+```
+
+La cookie es HttpOnly y SameSite Strict. La sesión expira tras 30 minutos de inactividad. En producción usar HTTPS y `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`.
+
+### Operadores
 
 | Método | Ruta | Resultado exitoso | Error manejado por el controlador |
 | --- | --- | --- | --- |
@@ -125,8 +152,8 @@ Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/car-plates/validate' 
 Ejemplo en PowerShell:
 
 ```powershell
-$body = @{ username = 'operador_demo'; cardUid = 'A01B02CD'; password = '0123' } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/users/new' -ContentType 'application/json' -Body $body
+$body = @{ username = 'operador_demo'; cardUid = 'A01B02CD'; password = 'solo-ejemplo'; pinCard = '0123' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/users/new' -WebSession $session -Headers $headers -ContentType 'application/json' -Body $body
 ```
 
 Respuesta exitosa:
@@ -137,10 +164,12 @@ Usuario creado exitosamente
 
 Si el nombre de usuario o el UID ya existe, responde `409 Conflict` y conserva los datos del operador registrado.
 
-### Iniciar sesión
+### Validar tarjeta desde el embebido
+
+El embebido envía `cardUid` y `pinCard` como texto. La API compara el PIN con el hash de `users.pin_card`. Este endpoint funciona sin sesión ni token CSRF y nunca genera una sesión web. El alta puede omitir `pinCard` si el operador lo configurará después.
 
 ```powershell
-$body = @{ cardUid = 'A01B02CD'; password = '0123' } | ConvertTo-Json
+$body = @{ cardUid = 'A01B02CD'; pinCard = '0123' } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/users/login' -ContentType 'application/json' -Body $body
 ```
 
@@ -150,15 +179,17 @@ Respuesta exitosa:
 Usuario logeado correctamente
 ```
 
-Si el usuario no existe, la contraseña es incorrecta o el usuario está bloqueado, el controlador responde con `401` y un mensaje que comienza con `Error al iniciar sesion, `.
+Si el usuario no existe, el PIN falta o es incorrecto, o el usuario está bloqueado, el controlador responde con `401`.
 
-El contrato anterior con `id` sigue disponible para el embebido. `id` admite el UID o un identificador migrado. Enviá el PIN como texto para conservar los ceros iniciales.
+Cada operador tiene un único UID de tarjeta en `users.card_uid`. El lector debe enviar ese UID y un PIN de 1 a 12 dígitos como texto para conservar los ceros iniciales.
+
+Los dispositivos anteriores pueden enviar el mismo UID en `id` y el PIN en `password` como texto o entero. La búsqueda siempre usa `users.card_uid`. Se rechazan los UID contradictorios y las solicitudes que mezclan `pinCard` y `password`.
 
 ### Comportamiento del bloqueo
 
-Cada contraseña incorrecta incrementa `failedAttempts`. En el tercer fallo se desactiva al operador. Las siguientes peticiones informan que el operador está bloqueado.
+Cada PIN incorrecto incrementa `failedAttempts` si ya existe un PIN configurado. En el tercer fallo se desactiva al operador. Las siguientes peticiones web también quedan bloqueadas.
 
-Los intentos fallidos se acumulan incluso después de un login exitoso. Cada login exitoso genera un registro en `authentication_events`.
+Los fallos del lector se acumulan incluso después de una lectura válida. Cada validación exitosa del lector genera un registro en `authentication_events`. Cambiar el PIN reinicia ese contador. Los errores de acceso web no se cuentan como fallos del lector.
 
 ### Registrar titulares
 
@@ -256,8 +287,6 @@ Las implementaciones aplican las reglas de negocio y acceden a datos mediante re
 
 ## Alcance actual
 
-- Las contraseñas se almacenan y comparan en texto plano.
-- El login valida credenciales y registra el acceso; no emite tokens ni crea una sesión de autenticación.
-- No existe un endpoint de desbloqueo y el método de reinicio del contador está pendiente de implementación.
-
-Estas características describen la implementación migrada y deben contemplarse antes de utilizarla como sistema de autenticación en producción.
+- El alta de operadores está protegida. En una instalación vacía hay que aprovisionar el primer operador de forma administrativa.
+- No existe un endpoint de desbloqueo. Las cuentas bloqueadas requieren intervención del administrador.
+- Las claves de cuentas preexistentes permanecen en su formato anterior hasta el primer ingreso web correcto.
