@@ -10,6 +10,7 @@ API REST de gestión de usuarios y control de acceso, desarrollada con Spring Bo
 - Registro de los inicios de sesión exitosos en `authentication_events`.
 - Alta individual e importación CSV de patentes autorizadas.
 - Registro y consulta de titulares de autos.
+- Captura RTSP y reconocimiento de patentes mediante Google Cloud Vision.
 
 ## Tecnologías y requisitos
 
@@ -30,10 +31,10 @@ La configuración se encuentra en [application.properties](src/main/resources/ap
 | Servidor | `localhost:3306` |
 | Base de datos | `gestionusuario` |
 | Usuario | `root` |
-| Contraseña | `root` |
+| Contraseña | `DB_PASSWORD` en `.env` o en el entorno |
 | Gestión del esquema | `spring.jpa.hibernate.ddl-auto=update` |
 
-La URL incluye `createDatabaseIfNotExist=true`: la conexión puede crear la base si el usuario tiene permisos. Hibernate crea o actualiza las tablas al iniciar la aplicación. MySQL debe estar ejecutándose antes de iniciar la API.
+La URL incluye `createDatabaseIfNotExist=true`: la conexión puede crear la base si el usuario tiene permisos. Hibernate crea o actualiza las tablas al iniciar la aplicación. MySQL debe estar ejecutándose antes de iniciar la API. Copiar `.env.example` a `.env` y completar `DB_PASSWORD` antes de arrancarla; la contraseña vacía solo funciona si MySQL admite una cuenta sin contraseña.
 
 El esquema usa `users.id` autogenerado y un `card_uid` único para operadores. Cada auto en `cars` apunta a su titular en `people`. Para migrar datos desde el esquema anterior, seguí las dos etapas de la [guía de migración](docs/migration.md).
 
@@ -42,7 +43,7 @@ Para usar otra conexión sin modificar el archivo, configurar las variables de e
 ```powershell
 $env:SPRING_DATASOURCE_URL = 'jdbc:mysql://localhost:3306/gestionusuario?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC'
 $env:SPRING_DATASOURCE_USERNAME = 'tu_usuario'
-$env:SPRING_DATASOURCE_PASSWORD = 'tu_clave'
+$env:DB_PASSWORD = 'tu_clave'
 ```
 
 ## Ejecutar la aplicación
@@ -76,6 +77,48 @@ Los endpoints de operadores reciben JSON y devuelven un mensaje de texto.
 | --- | --- | --- | --- |
 | POST | `/users/new` | `201 Created` | `400 Bad Request`; `409 Conflict` si el usuario ya existe |
 | POST | `/users/login` | `200 OK` | `401 Unauthorized` |
+
+### Validar una patente
+
+`POST /car-plates/validate` recibe el identificador de una transacción y el identificador del sensor de movimiento:
+
+```json
+{"id":"tx-1","lector":"lector-1"}
+```
+
+La API mantiene abierto el stream RTSP de cada cámara configurada y lee los fotogramas para conservar la conexión activa. Cuando llega la solicitud, convierte el siguiente fotograma a JPEG, ejecuta el OCR con Google Vision y consulta la patente detectada en `cars.license_plate`. Las patentes se cargan mediante `/car-plates` o directamente en la base de datos. No guarda ni envía imágenes a Google hasta recibir una solicitud. Si se interrumpe el stream, intenta reconectarse; si no consigue un fotograma en 15 segundos, responde `503`. `id` se acepta para un futuro registro de accesos; esta versión no lo guarda en MySQL. La API no escucha eventos del sensor por sí misma.
+
+| Estado | Significado |
+| --- | --- |
+| `200` | Se detectó una patente autorizada. |
+| `401` | La patente detectada no está autorizada o no se pudo leer una patente válida. |
+| `400` | Faltan `id` o `lector`, están vacíos o el lector no existe. |
+| `503` | No se pudo capturar la imagen, falta configuración de la cámara o falló el OCR. |
+
+La captura RTSP usa JavaCV y sus bibliotecas nativas incluidas como dependencias Maven; no requiere instalar el ejecutable de FFmpeg por separado. El reconocimiento de texto usa Google Cloud Vision y requiere una clave de API y conexión a Internet. La conexión, captura y relación entre lectores y cámaras están en `CameraCaptureService`: inicialmente reconoce `lector-1`. Copiar `.env.example` a `.env` en el directorio desde el que se inicia la API y completar `DB_PASSWORD`, la URL RTSP y la clave de Google Vision:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+El archivo usa formato `CLAVE=valor`, sin `export` ni comillas. `.env` se ignora en Git porque puede contener contraseñas y claves. También se pueden definir esas claves como variables de entorno del sistema. Los valores no sensibles y los valores predeterminados están en `application.properties`; allí los secretos se referencian como `${VARIABLE:}`. La URL RTSP debe verificarse con la unidad YCC365 Plus concreta. El OCR reconoce los formatos argentinos `AA123BB` y `ABC123`, sin distinguir mayúsculas, espacios o guiones; en `cars.license_plate` deben guardarse sin espacios ni guiones y en mayúsculas. Si hay más de un sensor, agregar su relación con una clave de configuración en `CameraCaptureService`.
+
+Para revisar las imágenes durante las pruebas, cambiar `patente.guardar-capturas=true` en `application.properties` y reiniciar la API. Cada captura válida se guardará en `target/capturas/` con fecha y hora del servidor en el nombre, por ejemplo `patente_20261125_193500_123_<identificador>.jpg`. La carpeta puede cambiarse con `patente.capturas-dir`. También se pueden usar `PATENTE_GUARDAR_CAPTURAS` y `PATENTE_CAPTURAS_DIR` como variables de entorno. El guardado está desactivado por defecto y un fallo al guardar se informa en el log sin cambiar la respuesta del endpoint. Desactivar la opción y eliminar las imágenes cuando termine la prueba.
+
+Para usar Google Cloud Vision, habilitar **Cloud Vision API** y facturación en un proyecto de Google Cloud, crear una clave de API restringida a Cloud Vision y agregar al `.env`:
+
+```properties
+GOOGLE_VISION_API_KEY=tu-clave-de-api
+```
+
+Reiniciar la API después del cambio. Google Vision recibirá el JPEG capturado y devolverá el texto mediante `DOCUMENT_TEXT_DETECTION`; la consulta de patentes se realiza en MySQL. Si la clave falta, Google responde con error o no hay conexión, `/car-plates/validate` devuelve `503`. La clave queda en `.env`, que no se sube a Git.
+
+Ejemplo de solicitud:
+
+```powershell
+$body = @{ id = 'tx-1'; lector = 'lector-1' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/car-plates/validate' -ContentType 'application/json' -Body $body
+```
 
 ### Crear un usuario
 
@@ -127,10 +170,10 @@ La carga individual guarda un `Car` con el titular indicado por `personId`. El c
 
 ```powershell
 $body = @{ numero = 'ab123cd'; personId = 1 } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/patentes' -ContentType 'application/json' -Body $body
+Invoke-RestMethod -Method Post -Uri 'http://localhost:8080/car-plates' -ContentType 'application/json' -Body $body
 ```
 
-`POST /patentes` responde `201 Created` con `{"numero":"AB123CD"}`. Una patente inválida o la falta de `personId` devuelve `400`, un titular inexistente devuelve `404` y una patente duplicada devuelve `409`. Por defecto se aceptan letras A–Z y números 0–9, de 1 a 16 caracteres, después de quitar espacios externos y convertir a mayúsculas.
+`POST /car-plates` responde `201 Created` con `{"numero":"AB123CD"}`. Una patente inválida o la falta de `personId` devuelve `400`, un titular inexistente devuelve `404` y una patente duplicada devuelve `409`. Por defecto se aceptan letras A–Z y números 0–9, de 1 a 16 caracteres, después de quitar espacios externos y convertir a mayúsculas.
 
 Los formatos permitidos se configuran como una lista en `application.properties`, usando índices consecutivos. La patente debe coincidir por completo con **al menos uno** de los patrones, después de normalizarla a mayúsculas. El valor predeterminado es `license-plates.patterns[0]=[A-Z0-9]{1,16}`. Para permitir dos formatos específicos, reemplazarlo por:
 
@@ -141,7 +184,7 @@ license-plates.patterns[1]=[0-9]{3}[A-Z]{2}
 
 La aplicación no inicia si la lista está vacía o contiene una expresión regular inválida. Esta misma configuración se aplica a la carga individual y a cada fila del CSV.
 
-Para importar varias patentes, enviar un CSV UTF-8 de **una columna** en `archivo` y el `personId` del titular de todo el lote a `POST /patentes/importar`. El archivo admite una cabecera opcional `patente`.
+Para importar varias patentes, enviar un CSV UTF-8 de **una columna** en `archivo` y el `personId` del titular de todo el lote a `POST /car-plates/import`. El archivo admite una cabecera opcional `patente`.
 
 ```text
 patente
@@ -152,18 +195,20 @@ AB123CD
 Ejemplo en PowerShell:
 
 ```powershell
-curl.exe -F "archivo=@patentes.csv;type=text/csv" -F "personId=1" http://localhost:8080/patentes/importar
+curl.exe -F "archivo=@patentes.csv;type=text/csv" -F "personId=1" http://localhost:8080/car-plates/import
 ```
 
 La respuesta exitosa es `201 Created` con `{"cantidad":2}`. Por defecto, el archivo admite hasta 100000 bytes y 1000 patentes; esos límites se ajustan mediante `license-plates.import.max-file-bytes` y `license-plates.import.max-rows` en `application.properties`. Se validan todas las filas y se detectan duplicados tanto dentro del archivo como en la base antes de guardar; si alguna falla, no se importa ninguna. Los errores de formato devuelven `400`, los duplicados `409` y los archivos que exceden el límite de carga de Spring `413`.
 
 ### Consultar, modificar y dar de baja patentes
 
-`GET /patentes` lista las patentes con `id`, `numero`, `createdAt` y `updatedAt`; `GET /patentes/{id}` devuelve una sola. La lista vacía responde `200 OK` con `[]`, y un ID inexistente responde `404 Not Found`.
+`GET /car-plates` lista las patentes con `id`, `numero`, `createdAt` y `updatedAt`; `GET /car-plates/{id}` devuelve una sola. La lista vacía responde `200 OK` con `[]`, y un ID inexistente responde `404 Not Found`.
 
-`PUT /patentes/{id}` recibe `{"numero":"AB123CD"}`, normaliza y actualiza el número. Conserva el titular y responde `400` para un formato inválido, `409` por duplicado y `404` si el ID no existe. `DELETE /patentes/{id}` responde `204` al borrar y `404` si el ID no existe. La baja desvincula el auto de las estadías y conserva la patente detectada, las fechas y la marca que indica si estaba registrada.
+`PUT /car-plates/{id}` recibe `{"numero":"AB123CD"}`, normaliza y actualiza el número. Conserva el titular y responde `400` para un formato inválido, `409` por duplicado y `404` si el ID no existe. `DELETE /car-plates/{id}` responde `204` al borrar y `404` si el ID no existe. La baja desvincula el auto de las estadías y conserva la patente detectada, las fechas y la marca que indica si estaba registrada.
 
-La validación automática de acceso y el archivo de estadías siguen pendientes. Estos endpoints aún no tienen protección de autenticación.
+Las rutas de patentes se publican bajo `/car-plates`; las rutas anteriores `/patentes`, `/patentes/importar` y `/patente/validar` ya no están disponibles.
+
+El archivo de estadías sigue pendiente. Estos endpoints aún no tienen protección de autenticación.
 
 ## Compilación y pruebas
 
@@ -179,7 +224,7 @@ En Linux o macOS:
 sh mvnw clean verify
 ```
 
-Las pruebas de operadores verifican el alta, duplicados, la auditoría, el bloqueo y la compatibilidad de las peticiones del embebido. Las pruebas de patentes cubren normalización, formatos inválidos, duplicados, importación, consulta, modificación, baja y respuestas HTTP. Estas pruebas utilizan repositorios simulados.
+Las pruebas de operadores verifican el alta, duplicados, la auditoría, el bloqueo y la compatibilidad de las peticiones del embebido. Las pruebas de patentes cubren normalización, formatos inválidos, duplicados, importación, consulta, modificación, baja y respuestas HTTP. Las pruebas de captura y OCR no requieren MySQL ni conexión real a la cámara. Estas pruebas utilizan repositorios simulados.
 
 El proceso genera un JAR ejecutable:
 
@@ -198,8 +243,8 @@ src/main/java/com/unla/accesscontrol/
   entities/                   Entidades del modelo de acceso
   exceptions/                 Errores de negocio
   repository/                 Acceso a datos con Spring Data
-  service/                    Interfaces de operadores, titulares y patentes
-    impl/                     Lógica de servicio y transacciones
+  service/                    Contratos, captura de cámara, OCR y validación
+    impl/                     Lógica de operadores, titulares y autos
 src/main/resources/
   application.properties      Configuración de la aplicación
 src/test/java/com/unla/accesscontrol/
