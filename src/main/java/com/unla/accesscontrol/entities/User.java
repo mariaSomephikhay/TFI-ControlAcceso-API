@@ -33,6 +33,10 @@ public class User extends AuditedEntity {
     private String password;
 
     @Setter
+    @Column(name = "pin_card", length = 255)
+    private String pinCard;
+
+    @Setter
     @ColumnDefault("0")
     @Column(name = "failed_attempts", nullable = false)
     private int failedAttempts;
